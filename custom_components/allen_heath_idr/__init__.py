@@ -5,8 +5,14 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    CONF_HOST,
+    CONF_PASSWORD,
+    CONF_PORT,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
@@ -57,6 +63,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool:
     entry.runtime_data = coordinator
     _async_remove_stale_entities(hass, entry, coordinator.options)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
+    async def _async_close_on_stop(event: Event) -> None:
+        """Close the device connection gracefully when Home Assistant stops.
+
+        Home Assistant does not unload config entries on shutdown, so without
+        this the Telnet session would only end when the process exits, without
+        the iDR ever getting a proper goodbye.
+        """
+        await client.async_shutdown()
+
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_close_on_stop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

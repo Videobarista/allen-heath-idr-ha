@@ -8,6 +8,7 @@ and polling keeps retrying until the device responds again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -16,7 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.allen_heath_idr.const import DOMAIN
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
@@ -204,3 +205,97 @@ async def test_stale_entities_are_removed(hass: HomeAssistant) -> None:
 
     assert registry.async_get(stale.entity_id) is None
     assert registry.async_get(current.entity_id) is not None
+
+
+async def test_stop_event_closes_the_connection(hass: HomeAssistant) -> None:
+    """Home Assistant stopping closes the device connection; the entry stays loaded.
+
+    Home Assistant does not unload config entries on shutdown, so the
+    integration has to close its Telnet session on the stop event itself.
+    """
+    server = MockIdr()
+    await server.start()
+    try:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_HOST: server.host, CONF_PORT: server.port, CONF_PASSWORD: None},
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        assert coordinator.client.connected
+        connections = server.connection_count
+
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+
+        assert not coordinator.client.connected
+        assert entry.state is ConfigEntryState.LOADED
+        await asyncio.wait_for(server.bye_received.wait(), timeout=2)
+
+        # A poll that still runs afterwards keeps the last known state and
+        # doesn't reopen the connection.
+        await coordinator.async_refresh()
+        assert coordinator.data.online is True
+        assert not coordinator.client.connected
+        assert server.connection_count == connections
+    finally:
+        await server.stop()
+
+
+async def test_stop_listener_is_removed_on_unload(hass: HomeAssistant) -> None:
+    """After unloading, the stop event no longer touches this entry's client."""
+    server = MockIdr()
+    await server.start()
+    try:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_HOST: server.host, CONF_PORT: server.port, CONF_PASSWORD: None},
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = entry.runtime_data.client
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+        with patch.object(client, "async_shutdown", AsyncMock()) as mock_shutdown:
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await hass.async_block_till_done()
+        mock_shutdown.assert_not_called()
+    finally:
+        await server.stop()
+
+
+async def test_stop_during_a_poll_keeps_state_without_retrying(hass: HomeAssistant) -> None:
+    """A poll cut short by shutdown ends at once and keeps the last known state.
+
+    It must neither run the connection-retry loop (which would delay shutdown)
+    nor flip every entity to unavailable on the way out.
+    """
+    server = MockIdr()
+    await server.start()
+    try:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_HOST: server.host, CONF_PORT: server.port, CONF_PASSWORD: None},
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+
+        server.reply_delay = 0.02  # a full poll now takes ~0.7 s, like a real unit
+        with patch("custom_components.allen_heath_idr.coordinator.CONNECT_RETRY_DELAY", 5):
+            poll = asyncio.create_task(coordinator.async_refresh())
+            await asyncio.sleep(0.1)  # let the poll get going
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await asyncio.wait_for(poll, timeout=2)
+        await hass.async_block_till_done()
+
+        assert coordinator.data.online is True
+        assert not coordinator.client.connected
+    finally:
+        await server.stop()

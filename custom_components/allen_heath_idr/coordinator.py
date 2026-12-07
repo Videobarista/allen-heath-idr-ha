@@ -228,11 +228,19 @@ class IdrCoordinator(DataUpdateCoordinator[IdrData]):
         return self.data is not None and not self.data.online
 
     async def _async_update_data(self) -> IdrData:
+        if self.client.is_shut_down and self.data is not None:
+            # Home Assistant is stopping and the connection was closed on purpose:
+            # keep the last known state instead of reconnecting.
+            return self.data
         try:
             data = await self._async_fetch_with_retry()
         except IdrAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except IdrConnectionError as err:
+            if self.client.is_shut_down and self.data is not None:
+                # The connection was closed for shutdown halfway through this poll;
+                # don't flip every entity to unavailable on the way out.
+                return self.data
             return self._offline_data(err)
         except IdrError as err:
             raise UpdateFailed(f"The iDR reported a problem: {describe_error(err)}") from err
@@ -243,7 +251,7 @@ class IdrCoordinator(DataUpdateCoordinator[IdrData]):
 
     def _offline_data(self, err: IdrConnectionError) -> IdrData:
         """Return an "offline" poll result, logging only the transition to offline."""
-        if not self.is_offline:
+        if not self.is_offline and not self.client.is_shut_down:
             _LOGGER.info(
                 "The iDR at %s:%s can't be reached (switched off?); its entities are "
                 "unavailable until it responds again, retrying every %ss",
@@ -272,7 +280,7 @@ class IdrCoordinator(DataUpdateCoordinator[IdrData]):
             try:
                 return await self._async_fetch()
             except IdrConnectionError as err:
-                if attempt == attempts:
+                if attempt == attempts or self.client.is_shut_down:
                     raise
                 _LOGGER.debug(
                     "Poll attempt %s/%s failed, retrying in %.1fs: %s",

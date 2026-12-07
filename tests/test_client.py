@@ -262,3 +262,42 @@ async def test_silent_device_reports_a_readable_timeout() -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+
+# --- Graceful shutdown --------------------------------------------------------------
+
+
+async def test_shutdown_says_bye_and_refuses_to_reconnect(
+    client: IdrClient, mock_idr: MockIdr
+) -> None:
+    """Shutdown ends the session properly and never opens a new one."""
+    await client.async_get_unit_name()
+    assert client.connected
+
+    await client.async_shutdown()
+
+    assert not client.connected
+    assert client.is_shut_down
+    await asyncio.wait_for(mock_idr.bye_received.wait(), timeout=2)
+    assert mock_idr.bye_count == 1
+
+    with pytest.raises(IdrConnectionError):
+        await client.async_get_preset()
+    assert mock_idr.connection_count == 1
+
+
+async def test_shutdown_lets_an_in_flight_command_finish(client: IdrClient) -> None:
+    """A command already running when shutdown starts still gets its reply."""
+    await client.async_get_unit_name()
+
+    preset, _ = await asyncio.gather(client.async_get_preset(), client.async_shutdown())
+
+    assert preset == 1
+    assert not client.connected
+
+
+async def test_shutdown_is_safe_to_repeat(client: IdrClient) -> None:
+    """Calling shutdown twice, or before ever connecting, is harmless."""
+    await client.async_shutdown()
+    await client.async_shutdown()
+    assert not client.connected

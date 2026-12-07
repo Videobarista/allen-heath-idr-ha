@@ -36,6 +36,12 @@ class MockIdr:
         #: Sent verbatim instead of the normal welcome banner.
         self.raw_banner: bytes | None = None
         self.connection_count = 0
+        #: Counts the "Bye" a well-behaved client sends before disconnecting.
+        self.bye_count = 0
+        self.bye_received = asyncio.Event()
+        #: Seconds to wait before each reply. A real unit takes ~20 ms per
+        #: command; loopback is near-instant, which makes timing races untestable.
+        self.reply_delay = 0.0
         self.host = "127.0.0.1"
         self.port = 0
         self._server: asyncio.base_events.Server | None = None
@@ -114,8 +120,12 @@ class MockIdr:
                 return
             command = line.rstrip(b"\r").decode()
             if command == "Bye":
+                self.bye_count += 1
+                self.bye_received.set()
                 writer.close()
                 return
+            if self.reply_delay:
+                await asyncio.sleep(self.reply_delay)
             if self.raw_reply_once is not None:
                 raw, self.raw_reply_once = self.raw_reply_once, None
                 writer.write(raw)

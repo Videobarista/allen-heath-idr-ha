@@ -194,6 +194,7 @@ class IdrClient:
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
         self._model: str = "iDR"
+        self._shut_down = False
 
     @property
     def host(self) -> str:
@@ -215,8 +216,17 @@ class IdrClient:
         """Return whether a TCP connection is currently open."""
         return self._writer is not None and not self._writer.is_closing()
 
+    @property
+    def is_shut_down(self) -> bool:
+        """Return whether the client was shut down for good (Home Assistant stopping)."""
+        return self._shut_down
+
     async def async_connect(self) -> None:
         """Open the TCP connection and consume the welcome banner."""
+        if self._shut_down:
+            raise IdrConnectionError(
+                "Home Assistant is stopping; the connection to the iDR has been closed"
+            )
         if self.connected:
             return
         if self._password is not None and not is_valid_password(self._password):
@@ -273,6 +283,28 @@ class IdrClient:
             await writer.wait_closed()
         except OSError as err:
             _LOGGER.debug("Error while closing the connection: %s", err)
+
+    async def async_shutdown(self) -> None:
+        """Close the connection for good, because Home Assistant is stopping.
+
+        A command that is already in flight may finish first (bounded by the
+        command timeout), so the iDR is never cut off mid-reply; then the
+        client says goodbye and closes. Afterwards it refuses to reconnect, so
+        a poll that was halfway through can't reopen the session. Safe to call
+        more than once.
+        """
+        self._shut_down = True
+        try:
+            async with asyncio.timeout(self._command_timeout):
+                await self._lock.acquire()
+        except TimeoutError:
+            _LOGGER.debug("A command was still running at shutdown; closing anyway")
+            await self.async_close()
+            return
+        try:
+            await self.async_close()
+        finally:
+            self._lock.release()
 
     async def async_command(self, command: str) -> str:
         """Send a single command and return its reply.
