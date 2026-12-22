@@ -1,6 +1,11 @@
 version: 2
 updates:
+  # One grouped pull request per quarter instead of one per action.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "quarterly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
