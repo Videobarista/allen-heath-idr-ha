@@ -173,6 +173,8 @@ class IdrData:
     preset: int | None
     response_time_ms: float
     integration_version: str
+    #: None if a host name is configured and the iDR hasn't been reached yet.
+    ip_address: str | None = None
     gains: dict[GainKey, float] = field(default_factory=dict)
     mutes: dict[MuteKey, bool] = field(default_factory=dict)
     #: False while the iDR can't be reached (e.g. switched off at the wall).
@@ -266,6 +268,7 @@ class IdrCoordinator(DataUpdateCoordinator[IdrData]):
             preset=None,
             response_time_ms=0.0,
             integration_version=self._integration_version,
+            ip_address=self.client.ip_address,
             online=False,
         )
 
@@ -337,6 +340,7 @@ class IdrCoordinator(DataUpdateCoordinator[IdrData]):
             preset=preset,
             response_time_ms=response_time_ms,
             integration_version=self._integration_version,
+            ip_address=self.client.ip_address,
             gains=gains,
             mutes=mutes,
         )

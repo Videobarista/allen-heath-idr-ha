@@ -101,6 +101,9 @@
       },
       "unit_name": {
         "name": "Unit name"
+      },
+      "ip_address": {
+        "name": "IP address"
       }
     },
     "switch": {

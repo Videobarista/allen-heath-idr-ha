@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from enum import StrEnum
+import ipaddress
 import logging
 import math
 from typing import Final, NamedTuple
@@ -24,6 +25,9 @@ _LINE_END: Final = "\r"
 _TERMINATOR: Final = b"\x00"
 _PASSWORD_PROMPT: Final = "password:"  # noqa: S105 - the prompt text, not a credential
 _BYE_COMMAND: Final = "Bye"
+
+#: Model name used until the iDR's own prompt has told us which one it is.
+GENERIC_MODEL: Final = "iDR"
 
 #: Upper bounds on what we accept from the device. Real replies are a few bytes
 #: (the longest, the built-in help text, is under 2 KB); anything far beyond
@@ -138,7 +142,7 @@ def describe_error(err: BaseException) -> str:
     """Return a readable reason for an exception, never an empty string.
 
     A timeout carries no message of its own, which used to leave log lines
-    ending in a bare colon ("Cannot connect to 10.0.0.5:23: ").
+    ending in a bare colon ("Cannot connect to 192.0.2.5:23: ").
     """
     text = str(err).strip()
     if text:
@@ -156,6 +160,14 @@ def is_valid_password(password: str) -> bool:
     can't be encoded on this protocol at all.
     """
     return all(0x20 <= ord(char) < 0x7F for char in password)
+
+
+def _as_ip_address(host: str) -> str | None:
+    """Return ``host`` if it's an IP address, or None if it's a host name."""
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return None
 
 
 def sanitize_text(text: str, max_length: int) -> str:
@@ -193,7 +205,8 @@ class IdrClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
-        self._model: str = "iDR"
+        self._model: str = GENERIC_MODEL
+        self._ip_address = _as_ip_address(host)
         self._shut_down = False
 
     @property
@@ -207,8 +220,20 @@ class IdrClient:
         return self._port
 
     @property
+    def ip_address(self) -> str | None:
+        """Return the IP address of the iDR.
+
+        With a host name configured this is the address of the last connection,
+        so it's None until the iDR has been reached for the first time.
+        """
+        return self._ip_address
+
+    @property
     def model(self) -> str:
-        """Return the device model derived from its prompt (iDR4 or iDR8)."""
+        """Return the device model derived from its prompt (iDR4 or iDR8).
+
+        This is ``GENERIC_MODEL`` until the iDR has been reached.
+        """
         return self._model
 
     @property
@@ -241,6 +266,8 @@ class IdrClient:
             raise IdrConnectionError(
                 f"Cannot connect to {self._host}:{self._port}: {describe_error(err)}"
             ) from err
+        if peer := self._writer.get_extra_info("peername"):
+            self._ip_address = peer[0]
 
         try:
             banner, needs_password = await self._async_read_banner()
@@ -426,7 +453,7 @@ class IdrClient:
             cleaned = line.strip("\r\n ")
             if cleaned.endswith(_PROMPT_SUFFIX) and "idr" in cleaned.lower():
                 return cleaned[:-1]
-        return "iDR"
+        return GENERIC_MODEL
 
     async def async_get_unit_name(self) -> str:
         """Return the configured unit name, cleaned up for display."""

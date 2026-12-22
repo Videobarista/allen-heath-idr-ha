@@ -25,6 +25,8 @@ class IdrSensorEntityDescription(SensorEntityDescription):
     """Describes an Allen & Heath iDR diagnostic sensor."""
 
     value_fn: Callable[[IdrData], str | int | float | None]
+    #: Keep showing the value while the iDR is switched off.
+    available_offline: bool = False
 
 
 SENSOR_DESCRIPTIONS: tuple[IdrSensorEntityDescription, ...] = (
@@ -33,6 +35,13 @@ SENSOR_DESCRIPTIONS: tuple[IdrSensorEntityDescription, ...] = (
         translation_key="unit_name",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda data: data.unit_name,
+    ),
+    IdrSensorEntityDescription(
+        key="ip_address",
+        translation_key="ip_address",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        available_offline=True,
+        value_fn=lambda data: data.ip_address,
     ),
     IdrSensorEntityDescription(
         key="response_time",
@@ -71,6 +80,13 @@ class IdrSensor(IdrEntity, SensorEntity):
     ) -> None:
         super().__init__(coordinator, description.key)
         self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        """Return whether this sensor's value is currently available."""
+        if self.entity_description.available_offline:
+            return self.coordinator.data is not None
+        return super().available
 
     @property
     def native_value(self) -> str | int | float | None:

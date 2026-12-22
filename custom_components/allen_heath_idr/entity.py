@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .client import GENERIC_MODEL
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import IdrCoordinator
 
@@ -18,11 +19,16 @@ class IdrEntity(CoordinatorEntity[IdrCoordinator]):
         super().__init__(coordinator)
         entry_id = coordinator.config_entry.entry_id
         self._attr_unique_id = f"{entry_id}_{key}"
+        # While the iDR is still switched off its exact model isn't known yet: leave
+        # the model out then, so the one Home Assistant already has is kept.
+        # device.py completes it (and the MAC address) once the iDR is online.
+        model = coordinator.client.model
+        optional = {} if model == GENERIC_MODEL else {"model": model}
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
             manufacturer=MANUFACTURER,
-            model=coordinator.client.model,
             name=self._device_name,
+            **optional,
         )
 
     @property

@@ -101,6 +101,9 @@
       },
       "unit_name": {
         "name": "Apparaatnaam"
+      },
+      "ip_address": {
+        "name": "IP-adres"
       }
     },
     "switch": {

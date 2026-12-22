@@ -36,8 +36,15 @@ def _offline_entry() -> MockConfigEntry:
 
 
 def _idr_states(hass: HomeAssistant) -> list:
+    """Every entity that goes unavailable with the iDR.
+
+    The IP address sensor doesn't, on purpose; test_device.py covers that one.
+    """
     return [
-        state for state in hass.states.async_all() if state.domain in ("number", "sensor", "switch")
+        state
+        for state in hass.states.async_all()
+        if state.domain in ("number", "sensor", "switch")
+        and not state.entity_id.endswith("_ip_address")
     ]
 
 

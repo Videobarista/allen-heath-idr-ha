@@ -9,6 +9,8 @@
 [![HACS Validate](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/hacs.yml/badge.svg?branch=main)](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/hacs.yml)
 [![CodeQL](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/codeql.yml)
 [![Tests](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/tests.yml)
+[![Local only](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/local-only.yml/badge.svg?branch=main)](https://github.com/Videobarista/allen-heath-idr-ha/actions/workflows/local-only.yml)
+[![IoT class](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVideobarista%2Fallen-heath-idr-ha%2Fmain%2Fcustom_components%2Fallen_heath_idr%2Fmanifest.json&query=%24.iot_class&label=IoT%20class&color=41BDF5)](#local-only)
 [![Aligned with the Home Assistant quality scale: Bronze](https://img.shields.io/badge/HA%20quality%20scale-Bronze%20(aligned)-cd7f32)](custom_components/allen_heath_idr/quality_scale.yaml)
 
 [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Videobarista&repository=allen-heath-idr-ha&category=integration)
@@ -24,6 +26,7 @@ are trademarks of their respective owner.
 
 | Version | Notes |
 |---|---|
+| 1.5.0 | The device page now shows the iDR's MAC address and has an "IP address" sensor; the exact model (iDR4/iDR8) is also right when Home Assistant started while the unit was off. New automated "Local only" check and IoT class badge. |
 | 1.4.2 | The Telnet session to the iDR is now closed gracefully when Home Assistant stops, instead of being cut off when the process exits. |
 | 1.4.1 | Clearer connection error messages: a timeout now reads "timed out" instead of ending in an empty colon. |
 | 1.4.0 | Security hardening: stricter input checks (host, port, password, service gains), defensive handling of malformed or oversized replies from the device, automatic poll pacing for very large matrices, least-privilege CI with pinned actions. No change in normal behavior. |
@@ -93,10 +96,10 @@ what it takes to control a true mixing matrix (see below). Some examples:
 
 | Inputs × outputs | Groups | Crosspoints | Entities |
 |---|---|---|---|
-| 8 × 8 | off | off | 36 (the default) |
-| 8 × 8 | on | on | 180 |
-| 16 × 16 | off | off | 68 |
-| 16 × 16 | on | on | 596 |
+| 8 × 8 | off | off | 37 (the default) |
+| 8 × 8 | on | on | 181 |
+| 16 × 16 | off | off | 69 |
+| 16 × 16 | on | on | 597 |
 
 If you only need to script one or two crosspoints, the `set_crosspoint`
 service (below) does that without turning this option on at all.
@@ -118,7 +121,17 @@ alphabetically within each section):
 - **Configuration**: the crosspoints (if enabled) — one gain and one mute per
   input/output pair. They live here so the main controls stay short and easy
   to find; they work exactly the same.
-- **Diagnostic**: unit name, response time, integration version.
+- **Diagnostic**: unit name, IP address, response time, integration version.
+
+The **Device info** card on the same page shows the model (iDR4 or iDR8) and
+the MAC address. Home Assistant has no field for an IP address there, which is
+why that one is a diagnostic sensor.
+
+The iDR can't report its own MAC address, so the integration looks it up in
+the network table (ARP cache) of the machine Home Assistant runs on, right
+after connecting. That only works when both are in the same subnet: with the
+iDR in another VLAN, behind a router, no MAC address is shown. Everything else
+works the same.
 
 When you lower the channel counts or switch crosspoints/groups off in the
 options, the entities that are no longer needed are removed automatically.
@@ -171,8 +184,9 @@ normal state, not a setup failure:
 
 - Setting up the integration (including after a Home Assistant restart)
   **always succeeds**, even if the iDR doesn't respond at that moment.
-- While unreachable, all of its entities show as **unavailable** rather than
-  the integration failing to load.
+- While unreachable, its entities show as **unavailable** rather than the
+  integration failing to load. Only the IP address stays visible, so you can
+  still see where the iDR is supposed to be.
 - Polling keeps retrying in the background on the normal interval, and
   everything comes back automatically once the unit powers back on — no
   reload needed.
@@ -236,6 +250,27 @@ can reach port 23 can control the unit:
   (for example `nmap -p- <iDR-address>`) shows what to allow and block.
 
 Security issues can be reported privately, see [SECURITY.md](SECURITY.md).
+
+## Local only
+
+The integration only talks to your iDR, never to the internet or any other
+service. Two automated checks back the **Local only** badge:
+
+- `scripts/check_local_only.py` (the badge's own workflow) reads the manifest
+  and the code: local IoT class, no cloud or webhook, no extra Python
+  packages, no listeners, no HTTP client at all, connections only from
+  `client.py`, and no hard-coded internet addresses.
+- The tests run the integration against a fake iDR, record every connection
+  it opens during the config flow, setup, polling and commands, and check that
+  all of them go to the host and port you entered.
+
+The **IoT class** badge shows what the manifest declares: `local_polling`. The
+iDR doesn't announce changes by itself, so Home Assistant asks for them over
+your local network, every 10 seconds by default. Changes you make from Home
+Assistant are sent immediately.
+
+This covers the integration itself; what Home Assistant does (for example its
+optional analytics) is up to your Home Assistant settings.
 
 ## Quality scale
 

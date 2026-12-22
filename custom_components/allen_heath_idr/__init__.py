@@ -20,6 +20,7 @@ from homeassistant.loader import async_get_integration
 from .client import IdrClient
 from .const import DEFAULT_PORT, DOMAIN
 from .coordinator import IdrCoordinator, IdrOptions
+from .device import async_track_device_details
 from .sensor import SENSOR_DESCRIPTIONS
 from .services import async_register_services
 
@@ -76,6 +77,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_close_on_stop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # After the platforms: they create the device this fills in.
+    async_track_device_details(hass, entry, coordinator)
     return True
 
 
