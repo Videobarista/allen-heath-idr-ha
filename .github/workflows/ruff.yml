@@ -17,10 +17,13 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
-      - name: Install ruff
-        run: pip install ruff
+      # A fixed version: a new Ruff can add rules or format differently, which
+      # would fail this check without any change to the code. Dependabot offers
+      # new versions in a pull request.
+      - name: Install Ruff
+        run: pip install -r requirements_lint.txt
 
       - name: Lint
         run: ruff check .

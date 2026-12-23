@@ -1,11 +1,20 @@
 version: 2
 updates:
-  # One grouped pull request per quarter instead of one per action.
+  # At most one pull request per group, once per quarter.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "quarterly"
     groups:
       github-actions:
+        patterns:
+          - "*"
+  # Ruff, and the Home Assistant version that the tests run on.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "quarterly"
+    groups:
+      python-tools:
         patterns:
           - "*"
