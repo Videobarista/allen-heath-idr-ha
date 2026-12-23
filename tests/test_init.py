@@ -13,7 +13,7 @@ import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.allen_heath_idr.const import DOMAIN
 from homeassistant.config_entries import ConfigEntryState

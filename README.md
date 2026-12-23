@@ -26,6 +26,7 @@ are trademarks of their respective owner.
 
 | Version | Notes |
 |---|---|
+| 1.7.1 | Maintenance only, nothing changes in Home Assistant: the automated tests now run on Home Assistant 2026.12 and the code style check uses a fixed version. |
 | 1.7.0 | Finds your iDR: "Add integration" lists the iDRs on your network, and Home Assistant offers one by itself when it sees it (DHCP). A configured iDR is followed to its new IP address. New entries are called "Foyer" again instead of "Unit Name : Foyer". Changing the address or password reconnects once instead of twice. Needs Home Assistant 2025.2 or later. |
 | 1.5.0 | The device page now shows the iDR's MAC address and has an "IP address" sensor; the exact model (iDR4/iDR8) is also right when Home Assistant started while the unit was off. New automated "Local only" check and IoT class badge. |
 | 1.4.2 | The Telnet session to the iDR is now closed gracefully when Home Assistant stops, instead of being cut off when the process exits. |

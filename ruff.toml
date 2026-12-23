@@ -1,4 +1,6 @@
 line-length = 100
+# Not the Python that runs the tests, but the oldest one supported: Home Assistant
+# 2025.2 runs on Python 3.13.
 target-version = "py313"
 
 [lint]
