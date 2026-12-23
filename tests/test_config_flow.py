@@ -273,3 +273,34 @@ async def test_reauth_flow_rejects_unsafe_password(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_PASSWORD: "invalid_password_chars"}
     validate.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [True, False])
+async def test_reconfigure_reconnects_exactly_once(hass: HomeAssistant, change: bool) -> None:
+    """Saving reconnects once, whether or not any setting actually changed."""
+    server = MockIdr()
+    await server.start()
+    try:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title="Old name" if change else server.unit_name,
+            data={CONF_HOST: server.host, CONF_PORT: server.port, CONF_PASSWORD: None},
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        connections = server.connection_count
+
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: server.host, CONF_PORT: server.port}
+        )
+        await hass.async_block_till_done()
+
+        assert result["reason"] == "reconfigure_successful"
+        assert entry.title == server.unit_name
+        assert entry.runtime_data.data.online
+        # One connection to check the new settings, one for the reloaded entry.
+        assert server.connection_count == connections + 2
+    finally:
+        await server.stop()

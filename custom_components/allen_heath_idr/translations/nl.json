@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "data": {
@@ -10,6 +11,16 @@
         "data_description": {
           "host": "Het IP-adres of de hostnaam van de iDR.",
           "port": "De Telnet-besturingspoort (23, tenzij je dit op het apparaat hebt gewijzigd).",
+          "password": "Alleen nodig als er een Telnet-wachtwoord is ingesteld op het apparaat."
+        }
+      },
+      "discovery_confirm": {
+        "title": "iDR gevonden op je netwerk",
+        "description": "Home Assistant heeft een {model} gevonden op {host}. Wil je die toevoegen?",
+        "data": {
+          "password": "Wachtwoord"
+        },
+        "data_description": {
           "password": "Alleen nodig als er een Telnet-wachtwoord is ingesteld op het apparaat."
         }
       },
@@ -45,7 +56,9 @@
     "abort": {
       "already_configured": "Deze iDR is al geconfigureerd.",
       "reauth_successful": "Opnieuw aanmelden is gelukt.",
-      "reconfigure_successful": "Herconfigureren is gelukt."
+      "reconfigure_successful": "Herconfigureren is gelukt.",
+      "cannot_connect": "Het apparaat reageert niet op de besturingspoort van de iDR.",
+      "not_an_idr": "Dit Allen & Heath-apparaat is geen iDR-4 of iDR-8."
     }
   },
   "options": {

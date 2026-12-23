@@ -3,8 +3,8 @@
 The runtime half of the "Local only" badge: the integration runs against a fake
 iDR while every TCP connection it opens during the config flow, setup, polling
 and commands is recorded. All of them must go to the host and port entered in
-the config flow. The static half is scripts/check_local_only.py, which is
-tested here as well.
+the config flow, or to the discovered device being checked. The static half is
+scripts/check_local_only.py, which is tested here as well.
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ from typing import Any
 from unittest.mock import patch
 
 from custom_components.allen_heath_idr.const import DOMAIN
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.config_entries import SOURCE_DHCP, SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .mock_idr import MockIdr
 
@@ -97,6 +98,27 @@ async def test_all_traffic_goes_to_the_configured_idr(hass: HomeAssistant) -> No
         assert set(opened) == {(server.host, server.port)}
     finally:
         await server.stop()
+
+
+async def test_discovery_only_contacts_the_discovered_device(hass: HomeAssistant) -> None:
+    """Checking a discovered device connects to that device's port 23 and nothing else."""
+    opened: list[tuple[str, int]] = []
+
+    async def _refused(host: str, port: int, **kwargs: Any) -> Any:
+        opened.append((host, port))
+        raise ConnectionRefusedError
+
+    with (
+        patch.object(asyncio, "open_connection", _refused),
+        patch("custom_components.allen_heath_idr.config_flow.DISCOVERY_RETRY_DELAYS", (0,)),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_DHCP},
+            data=DhcpServiceInfo(ip="192.0.2.10", hostname="", macaddress="0004c4000000"),
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert opened == [("192.0.2.10", 23)] * 2
 
 
 def test_static_check_passes() -> None:

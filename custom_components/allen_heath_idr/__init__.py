@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -63,7 +64,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool:
 
     entry.runtime_data = coordinator
     _async_remove_stale_entities(hass, entry, coordinator.options)
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
+    loaded_with = _settings(entry)
+
+    async def _async_reload_if_changed(hass: HomeAssistant, entry: IdrConfigEntry) -> None:
+        """Reload the entry when its settings changed.
+
+        Home Assistant also calls this for its own bookkeeping, such as noting
+        that the iDR was seen on the network; that shouldn't drop the connection.
+        """
+        if _settings(entry) != loaded_with:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_async_reload_if_changed))
 
     async def _async_close_on_stop(event: Event) -> None:
         """Close the device connection gracefully when Home Assistant stops.
@@ -80,6 +93,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool:
     # After the platforms: they create the device this fills in.
     async_track_device_details(hass, entry, coordinator)
     return True
+
+
+def _settings(entry: IdrConfigEntry) -> dict[str, Any]:
+    """Return everything the integration runs with; the title names the device."""
+    return {"title": entry.title, "data": dict(entry.data), "options": dict(entry.options)}
 
 
 def _expected_unique_ids(entry_id: str, options: IdrOptions) -> set[str]:
@@ -113,8 +131,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool
     if unload_ok:
         await entry.runtime_data.client.async_close()
     return unload_ok
-
-
-async def _async_reload_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> None:
-    """Reload an iDR config entry after its options changed."""
-    await hass.config_entries.async_reload(entry.entry_id)

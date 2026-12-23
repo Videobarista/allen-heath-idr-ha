@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -20,8 +30,10 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .client import (
+    GENERIC_MODEL,
     IdrAuthError,
     IdrClient,
     IdrConnectionError,
@@ -63,6 +75,16 @@ REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR})
 #: Longest valid DNS name; nothing longer can be a real host.
 MAX_HOST_LENGTH = 253
 
+#: What the prompt of a real iDR says. A discovered device is only offered when it
+#: identifies itself as one of these: Allen & Heath's other products can have a MAC
+#: address in the same range.
+IDR_MODELS = frozenset({"iDR4", "iDR8"})
+
+#: Seconds to wait between attempts to talk to a discovered device. The iDR asks for
+#: its IP address while it's still starting up, which takes 10 to 35 seconds.
+#: Module-level so tests can shrink them.
+DISCOVERY_RETRY_DELAYS: tuple[float, ...] = (5, 10, 20)
+
 
 def _check_host(host: str) -> bool:
     """Return whether a host looks like a usable IP address or hostname."""
@@ -97,6 +119,34 @@ async def _async_validate(host: str, port: int, password: str | None) -> IdrIden
         await client.async_close()
 
 
+async def _async_probe(host: str) -> IdrIdentity | None:
+    """Identify a discovered device, giving one that is still starting up some time.
+
+    Returns None if it asks for a password, so its identity isn't known yet.
+    """
+    for delay in DISCOVERY_RETRY_DELAYS:
+        try:
+            return await _async_validate(host, DEFAULT_PORT, None)
+        except IdrAuthError:
+            return None
+        except IdrConnectionError as err:
+            _LOGGER.debug("Discovered device doesn't answer yet: %s", err)
+            await asyncio.sleep(delay)
+    try:
+        return await _async_validate(host, DEFAULT_PORT, None)
+    except IdrAuthError:
+        return None
+
+
+def _is_ip_address(host: str) -> bool:
+    """Return whether a configured host is an IP address rather than a host name."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _error_key(err: IdrError) -> str:
     """Map a client error to a config flow error/abort key."""
     if isinstance(err, IdrAuthError):
@@ -110,6 +160,11 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for the Allen & Heath iDR integration."""
 
     VERSION = 1
+
+    #: Set for a discovered device only.
+    _discovered_host: str = ""
+    _discovered_model: str = GENERIC_MODEL
+    _needs_password: bool = False
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
@@ -129,6 +184,121 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
         return self.async_show_form(step_id="user", data_schema=USER_SCHEMA, errors=errors)
+
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
+        """Handle an Allen & Heath device that Home Assistant saw on the network."""
+        host = discovery_info.ip
+        mac = dr.format_mac(discovery_info.macaddress)
+        if (entry := self._async_entry_for_mac(mac)) is not None:
+            self._async_update_known_entry(entry, mac, host)
+            # Home Assistant records the discovery on the entry with this unique ID, so
+            # it can offer the iDR again if the user ever removes that entry.
+            await self.async_set_unique_id(mac, raise_on_progress=False)
+            return self.async_abort(reason="already_configured")
+        self._async_abort_if_address_in_use(host)
+        await self.async_set_unique_id(mac)
+        self._abort_if_unique_id_configured()  # the user chose to ignore this one
+
+        try:
+            identity = await _async_probe(host)
+        except IdrConnectionError:
+            return self.async_abort(reason="cannot_connect")
+        except IdrError:
+            return self.async_abort(reason="not_an_idr")
+        if identity is not None and identity.model not in IDR_MODELS:
+            return self.async_abort(reason="not_an_idr")
+
+        self._discovered_host = host
+        if identity is None:
+            self._needs_password = True
+            self.context["title_placeholders"] = {"name": f"iDR ({host})"}
+        else:
+            self._discovered_model = identity.model
+            self.context["title_placeholders"] = {
+                "name": f"{identity.unit_name or host} ({identity.model})"
+            }
+        return await self.async_step_discovery_confirm()
+
+    async def async_step_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user confirm a discovered iDR, asking for its password if it has one."""
+        errors: dict[str, str] = {}
+        host = self._discovered_host
+        # It may have been added by hand while this was waiting for an answer.
+        self._async_abort_if_address_in_use(host)
+        if user_input is not None:
+            password = user_input.get(CONF_PASSWORD) or None
+            if password is not None and not is_valid_password(password):
+                errors[CONF_PASSWORD] = "invalid_password_chars"
+            else:
+                try:
+                    identity = await _async_validate(host, DEFAULT_PORT, password)
+                except IdrError as err:
+                    errors["base"] = _error_key(err)
+                    if isinstance(err, IdrAuthError):
+                        self._needs_password = True
+                else:
+                    if identity.model not in IDR_MODELS:
+                        return self.async_abort(reason="not_an_idr")
+                    return self.async_create_entry(
+                        title=identity.unit_name or host,
+                        data={
+                            CONF_HOST: host,
+                            CONF_PORT: DEFAULT_PORT,
+                            CONF_PASSWORD: password,
+                        },
+                    )
+
+        if not self._needs_password:
+            self._set_confirm_only()
+        return self.async_show_form(
+            step_id="discovery_confirm",
+            data_schema=REAUTH_SCHEMA if self._needs_password else vol.Schema({}),
+            errors=errors,
+            # Only values that were checked: this text is rendered as Markdown, and
+            # the unit name is whatever the device says it is.
+            description_placeholders={"model": self._discovered_model, "host": host},
+        )
+
+    @callback
+    def _async_entry_for_mac(self, mac: str) -> ConfigEntry | None:
+        """Return the configured iDR with this MAC address, if there is one."""
+        entries = self._async_current_entries(include_ignore=False)
+        for entry in entries:
+            if entry.unique_id == mac:
+                return entry
+        # Added by hand: the MAC address was learned later, see device.py.
+        registry = dr.async_get(self.hass)
+        connection = (dr.CONNECTION_NETWORK_MAC, mac)
+        for entry in entries:
+            for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+                if connection in device.connections:
+                    return entry
+        return None
+
+    @callback
+    def _async_update_known_entry(self, entry: ConfigEntry, mac: str, host: str) -> None:
+        """Follow a configured iDR to its new IP address.
+
+        A configured host name is left alone, as that keeps pointing at the iDR by
+        itself. The entry's own update listener reloads it if the address changed.
+        """
+        data = dict(entry.data)
+        if _is_ip_address(data[CONF_HOST]) and data[CONF_HOST] != host:
+            _LOGGER.info("The iDR %s has a new IP address; following it", entry.title)
+            data[CONF_HOST] = host
+        self.hass.config_entries.async_update_entry(entry, data=data, unique_id=mac)
+
+    @callback
+    def _async_abort_if_address_in_use(self, host: str) -> None:
+        """Abort if an iDR is already configured at this IP address."""
+        for entry in self._async_current_entries(include_ignore=False):
+            addresses = {entry.data[CONF_HOST]}
+            if entry.state is ConfigEntryState.LOADED:
+                addresses.add(entry.runtime_data.client.ip_address)
+            if host in addresses:
+                raise AbortFlow("already_configured")
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Handle a reauth flow triggered by a rejected password."""
@@ -152,9 +322,10 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
                 except IdrError as err:
                     errors["base"] = _error_key(err)
             if not errors:
-                return self.async_update_reload_and_abort(
+                self._async_update_and_reload(
                     reauth_entry, data={**reauth_entry.data, CONF_PASSWORD: password}
                 )
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=REAUTH_SCHEMA, errors=errors
@@ -174,12 +345,12 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
                 except IdrError as err:
                     errors["base"] = _error_key(err)
             if not errors:
-                return self.async_update_reload_and_abort(
+                self._async_update_and_reload(
                     reconfigure_entry,
                     title=identity.unit_name or host,
                     data={CONF_HOST: host, CONF_PORT: port, CONF_PASSWORD: password},
-                    reason="reconfigure_successful",
                 )
+                return self.async_abort(reason="reconfigure_successful")
 
         suggested = {**reconfigure_entry.data}
         return self.async_show_form(
@@ -187,6 +358,17 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, suggested),
             errors=errors,
         )
+
+    @callback
+    def _async_update_and_reload(self, entry: ConfigEntry, **changes: Any) -> None:
+        """Save changes to an entry and make sure it's reloaded exactly once.
+
+        A loaded entry reloads itself through its update listener when something
+        changed. Saving the same settings again should still reconnect.
+        """
+        changed = self.hass.config_entries.async_update_entry(entry, **changes)
+        if not changed or not entry.update_listeners:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
 
     @staticmethod
     @callback
