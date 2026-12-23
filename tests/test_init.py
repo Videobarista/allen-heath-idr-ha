@@ -19,6 +19,7 @@ from custom_components.allen_heath_idr.const import DOMAIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from .mock_idr import MockIdr
@@ -304,5 +305,29 @@ async def test_stop_during_a_poll_keeps_state_without_retrying(hass: HomeAssista
 
         assert coordinator.data.online is True
         assert not coordinator.client.connected
+    finally:
+        await server.stop()
+
+
+@pytest.mark.parametrize("label", ["Unit Name : ", ""])
+async def test_unit_name_without_its_label(hass: HomeAssistant, label: str) -> None:
+    """The device is called "Foyer", not "Unit Name : Foyer", also after an update."""
+    server = MockIdr()
+    server.unit_name = "Foyer"
+    server.unit_name_label = label
+    await server.start()
+    try:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title="Unit Name : Foyer",  # as versions 1.2.0 to 1.5.0 named it
+            data={CONF_HOST: server.host, CONF_PORT: server.port, CONF_PASSWORD: None},
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.title == "Foyer"
+        assert entry.runtime_data.data.unit_name == "Foyer"
+        (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        assert device.name == "Foyer"
     finally:
         await server.stop()

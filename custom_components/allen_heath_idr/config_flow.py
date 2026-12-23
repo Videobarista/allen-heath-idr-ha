@@ -9,6 +9,7 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import network
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryState,
@@ -26,6 +27,10 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -57,6 +62,7 @@ from .const import (
     MIN_CHANNELS,
     MIN_SCAN_INTERVAL,
 )
+from .search import async_find_allen_heath_devices
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -161,15 +167,21 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    #: Set for a discovered device only.
-    _discovered_host: str = ""
-    _discovered_model: str = GENERIC_MODEL
-    _needs_password: bool = False
+    def __init__(self) -> None:
+        """Initialize the flow."""
+        #: The iDRs that the search found: name and MAC address per IP address.
+        self._found: dict[str, tuple[str, str]] = {}
+        # Set for a discovered device only:
+        self._discovered_host = ""
+        self._discovered_model = GENERIC_MODEL
+        self._needs_password = False
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Handle the initial step."""
+        """Let the user pick an iDR found on the network, or enter its address."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is None:
+            self._found = await self._async_search()
+        else:
             host, port, password, errors = _parse_connection_input(user_input)
             if not errors:
                 self._async_abort_entries_match({CONF_HOST: host, CONF_PORT: port})
@@ -178,12 +190,73 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
                 except IdrError as err:
                     errors["base"] = _error_key(err)
             if not errors:
+                if host in self._found:
+                    # Lets Home Assistant recognise it from now on, see async_step_dhcp.
+                    await self.async_set_unique_id(self._found[host][1], raise_on_progress=False)
+                    self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=identity.unit_name or host,
                     data={CONF_HOST: host, CONF_PORT: port, CONF_PASSWORD: password},
                 )
 
-        return self.async_show_form(step_id="user", data_schema=USER_SCHEMA, errors=errors)
+        schema = USER_SCHEMA
+        # What was typed before an error, except the password: that isn't sent back.
+        suggested = {k: v for k, v in (user_input or {}).items() if k != CONF_PASSWORD}
+        if self._found:
+            options = [
+                SelectOptionDict(value=host, label=f"{name} - {host}")
+                for host, (name, _) in self._found.items()
+            ]
+            schema = USER_SCHEMA.extend(
+                {
+                    vol.Required(CONF_HOST): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, custom_value=True, mode=SelectSelectorMode.DROPDOWN
+                        )
+                    )
+                }
+            )
+            suggested = {CONF_HOST: options[0]["value"], **suggested}
+        return self.async_show_form(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders={"found": str(len(self._found))},
+        )
+
+    async def _async_search(self) -> dict[str, tuple[str, str]]:
+        """Return the iDRs on Home Assistant's own network that aren't configured yet."""
+        interfaces = [
+            f"{address['address']}/{address['network_prefix']}"
+            for adapter in await network.async_get_adapters(self.hass)
+            if adapter["enabled"]
+            for address in adapter["ipv4"]
+        ]
+        candidates = {
+            host: mac
+            for host, mac in (await async_find_allen_heath_devices(interfaces)).items()
+            if self._async_entry_for_mac(mac) is None and not self._async_is_address_in_use(host)
+        }
+
+        async def _async_name(host: str) -> str | None:
+            """Return what to call the device in the list, or None if it's not an iDR."""
+            try:
+                identity = await _async_validate(host, DEFAULT_PORT, None)
+            except IdrAuthError:
+                return "iDR"
+            except IdrError as err:
+                _LOGGER.debug("Allen & Heath device found that isn't an iDR: %s", err)
+                return None
+            if identity.model not in IDR_MODELS:
+                return None
+            return f"{identity.unit_name or 'iDR'} ({identity.model})"
+
+        names = await asyncio.gather(*(_async_name(host) for host in candidates))
+        return {
+            host: (name, mac)
+            for (host, mac), name in zip(candidates.items(), names, strict=True)
+            if name is not None
+        }
 
     async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
         """Handle an Allen & Heath device that Home Assistant saw on the network."""
@@ -291,14 +364,21 @@ class IdrConfigFlow(ConfigFlow, domain=DOMAIN):
         self.hass.config_entries.async_update_entry(entry, data=data, unique_id=mac)
 
     @callback
-    def _async_abort_if_address_in_use(self, host: str) -> None:
-        """Abort if an iDR is already configured at this IP address."""
+    def _async_is_address_in_use(self, host: str) -> bool:
+        """Return whether an iDR is already configured at this IP address."""
         for entry in self._async_current_entries(include_ignore=False):
             addresses = {entry.data[CONF_HOST]}
             if entry.state is ConfigEntryState.LOADED:
                 addresses.add(entry.runtime_data.client.ip_address)
             if host in addresses:
-                raise AbortFlow("already_configured")
+                return True
+        return False
+
+    @callback
+    def _async_abort_if_address_in_use(self, host: str) -> None:
+        """Abort if an iDR is already configured at this IP address."""
+        if self._async_is_address_in_use(host):
+            raise AbortFlow("already_configured")
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Handle a reauth flow triggered by a rejected password."""

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Generator
 import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -83,16 +85,14 @@ def _ip_state(hass: HomeAssistant, entry: MockConfigEntry) -> str:
 # --- Reading the ARP cache ---------------------------------------------------
 
 
-def test_parse_arp_table_finds_the_exact_address() -> None:
-    """Only the requested address counts, not one that merely starts the same."""
+def test_parse_arp_table() -> None:
+    """Every known address is returned, with its MAC address in lower case."""
     text = (
         _ARP_HEADER
         + _arp_line("192.0.2.25", "0x2", OTHER_MAC)
         + _arp_line("192.0.2.2", "0x2", MAC.upper())
     )
-    assert parse_arp_table(text, "192.0.2.2") == MAC
-    assert parse_arp_table(text, "192.0.2.25") == OTHER_MAC
-    assert parse_arp_table(text, "192.0.2.99") is None
+    assert parse_arp_table(text) == {"192.0.2.2": MAC, "192.0.2.25": OTHER_MAC}
 
 
 @pytest.mark.parametrize(
@@ -107,13 +107,13 @@ def test_parse_arp_table_finds_the_exact_address() -> None:
 )
 def test_parse_arp_table_ignores_unusable_entries(flags: str, mac: str) -> None:
     """Incomplete, placeholder and malformed entries give no address."""
-    assert parse_arp_table(_ARP_HEADER + _arp_line("192.0.2.2", flags, mac), "192.0.2.2") is None
+    assert parse_arp_table(_ARP_HEADER + _arp_line("192.0.2.2", flags, mac)) == {}
 
 
 @pytest.mark.parametrize("text", ["", "\n", _ARP_HEADER, _ARP_HEADER + "192.0.2.2 0x1\n"])
 def test_parse_arp_table_survives_short_input(text: str) -> None:
     """An empty table or a truncated line is simply "not found"."""
-    assert parse_arp_table(text, "192.0.2.2") is None
+    assert parse_arp_table(text) == {}
 
 
 def test_lookup_reads_the_table(tmp_path: Path) -> None:
@@ -123,6 +123,7 @@ def test_lookup_reads_the_table(tmp_path: Path) -> None:
         assert lookup_mac_address("192.0.2.2") is None
         table.write_text(_ARP_HEADER + _arp_line("192.0.2.2", "0x2", MAC))
         assert lookup_mac_address("192.0.2.2") == MAC
+        assert lookup_mac_address("192.0.2.22") is None
 
 
 # --- MAC address and model on the device page ---------------------------------
@@ -288,17 +289,26 @@ async def test_ip_address_behind_a_host_name(hass: HomeAssistant, lookup) -> Non
     port = server.port
     await server.stop()
 
-    entry = _entry("localhost", port)
-    await _setup(hass, entry)
-    assert _ip_state(hass, entry) == "unknown"
+    real_open_connection = asyncio.open_connection
 
-    await server.start(port)
-    try:
-        await _poll(hass, entry)
-        assert _ip_state(hass, entry) == "127.0.0.1"
-        lookup.assert_called_once_with("127.0.0.1")  # the address, not the host name
-    finally:
-        await server.stop()
+    async def _resolve(host: str, port: int, **kwargs: Any) -> Any:
+        # Resolved here, so the test doesn't depend on the DNS of the computer it runs
+        # on ("localhost", for instance, may or may not mean IPv6 as well).
+        assert host == "idr.example"
+        return await real_open_connection(server.host, port, **kwargs)
+
+    with patch.object(asyncio, "open_connection", _resolve):
+        entry = _entry("idr.example", port)
+        await _setup(hass, entry)
+        assert _ip_state(hass, entry) == "unknown"
+
+        await server.start(port)
+        try:
+            await _poll(hass, entry)
+            assert _ip_state(hass, entry) == "127.0.0.1"
+            lookup.assert_called_once_with("127.0.0.1")  # the address, not the host name
+        finally:
+            await server.stop()
 
 
 @pytest.mark.parametrize(

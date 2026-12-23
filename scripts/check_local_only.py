@@ -31,8 +31,9 @@ import sys
 # ---------------------------------------------------------------------------
 # Settings per integration
 # ---------------------------------------------------------------------------
-# Files that may open connections (to the configured device only).
-CONNECTION_FILES = {"client.py"}
+# Files that may open connections: client.py to the iDR, search.py to addresses in
+# Home Assistant's own private network, and only when an iDR is being added.
+CONNECTION_FILES = {"client.py", "search.py"}
 # Files that may create Home Assistant HTTP client sessions (none: no HTTP).
 SESSION_FILES: set[str] = set()
 # Names of the integration's own client object (defined in CONNECTION_FILES);

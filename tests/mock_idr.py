@@ -25,6 +25,7 @@ class MockIdr:
         self.model = model
         self.password = password
         self.unit_name = "Studio iDR"
+        self.unit_name_label = "Unit Name : "
         self.preset = 1
         self.gains: dict[tuple[str, tuple[int, ...]], float] = {}
         self.mutes: dict[tuple[str, tuple[int, ...]], bool] = {}
@@ -144,7 +145,8 @@ class MockIdr:
         verb, kind = parts[0].upper(), (parts[1].upper() if len(parts) > 1 else "")
 
         if command == "GetUnitName":
-            return self.unit_name
+            # The label is what a real iDR-8 sends; the manual doesn't mention it.
+            return f"{self.unit_name_label}{self.unit_name}"
 
         if kind == "PRESET":
             if verb == "GET":

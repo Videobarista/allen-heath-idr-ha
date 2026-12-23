@@ -31,29 +31,35 @@ _MAC_ADDRESS: Final = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _PLACEHOLDER_MACS: Final = frozenset({"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"})
 
 
-def parse_arp_table(text: str, ip_address: str) -> str | None:
-    """Return the MAC address of ``ip_address`` in the text of ``/proc/net/arp``.
+def parse_arp_table(text: str) -> dict[str, str]:
+    """Return the MAC address per IP address in the text of ``/proc/net/arp``.
 
     The file has a header line, then one line per entry with the columns IP
     address, HW type, flags, HW address, mask and device.
     """
+    table: dict[str, str] = {}
     for line in text.splitlines()[1:]:
         fields = line.split()
-        if len(fields) < 4 or fields[0] != ip_address:
+        if len(fields) < 4:
             continue
-        flags, mac = fields[2], fields[3].lower()
+        ip_address, flags, mac = fields[0], fields[2], fields[3].lower()
         if not _HEX_FLAGS.fullmatch(flags) or not int(flags, 16) & _ARP_COMPLETE:
             continue
         if _MAC_ADDRESS.fullmatch(mac) and mac not in _PLACEHOLDER_MACS:
-            return mac
-    return None
+            table.setdefault(ip_address, mac)
+    return table
+
+
+def read_arp_table() -> dict[str, str]:
+    """Return the MAC address per IP address in the ARP cache. Blocking."""
+    try:
+        text = ARP_TABLE.read_text(encoding="ascii", errors="replace")
+    except OSError as err:
+        _LOGGER.debug("No ARP cache to read MAC addresses from: %s", err)
+        return {}
+    return parse_arp_table(text)
 
 
 def lookup_mac_address(ip_address: str) -> str | None:
     """Return the MAC address of ``ip_address``, if the ARP cache has it. Blocking."""
-    try:
-        text = ARP_TABLE.read_text(encoding="ascii", errors="replace")
-    except OSError as err:
-        _LOGGER.debug("No ARP cache to read the MAC address from: %s", err)
-        return None
-    return parse_arp_table(text, ip_address)
+    return read_arp_table().get(ip_address)

@@ -18,7 +18,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
-from .client import IdrClient
+from .client import IdrClient, strip_unit_name_label
 from .const import DEFAULT_PORT, DOMAIN
 from .coordinator import IdrCoordinator, IdrOptions
 from .device import async_track_device_details
@@ -50,6 +50,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: IdrConfigEntry) -> bool:
     retrying on its normal schedule in the background; entities report
     themselves unavailable until the first successful poll lands.
     """
+    # Versions 1.2.0 to 1.5.0 named new entries "Unit Name : Foyer" instead of "Foyer".
+    if (title := strip_unit_name_label(entry.title)) and title != entry.title:
+        hass.config_entries.async_update_entry(entry, title=title)
+
     integration = await async_get_integration(hass, DOMAIN)
     client = IdrClient(
         entry.data[CONF_HOST],

@@ -3,6 +3,8 @@
     "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "iDR toevoegen",
+        "description": "Aantal iDR's gevonden op je netwerk: {found}. Kies er een uit de lijst, of vul zelf een adres in.",
         "data": {
           "host": "Host",
           "port": "Poort",

@@ -26,7 +26,7 @@ are trademarks of their respective owner.
 
 | Version | Notes |
 |---|---|
-| 1.6.0 | Automatic discovery: Home Assistant offers an iDR it sees on the network, and follows a configured one to its new IP address. Changing the address or password reconnects once instead of twice. Needs Home Assistant 2025.2 or later. |
+| 1.7.0 | Finds your iDR: "Add integration" lists the iDRs on your network, and Home Assistant offers one by itself when it sees it (DHCP). A configured iDR is followed to its new IP address. New entries are called "Foyer" again instead of "Unit Name : Foyer". Changing the address or password reconnects once instead of twice. Needs Home Assistant 2025.2 or later. |
 | 1.5.0 | The device page now shows the iDR's MAC address and has an "IP address" sensor; the exact model (iDR4/iDR8) is also right when Home Assistant started while the unit was off. New automated "Local only" check and IoT class badge. |
 | 1.4.2 | The Telnet session to the iDR is now closed gracefully when Home Assistant stops, instead of being cut off when the process exits. |
 | 1.4.1 | Clearer connection error messages: a timeout now reads "timed out" instead of ending in an empty colon. |
@@ -67,13 +67,10 @@ Copy `custom_components/allen_heath_idr` into your Home Assistant `config/custom
 
 ## Configuration
 
-If Home Assistant has already found your iDR, it's waiting under **Settings →
-Devices & Services → Discovered**: click **Add** and you're done (it only asks
-for a password if the unit has one). See [Automatic discovery](#automatic-discovery)
-for when that works.
-
-Otherwise: **Settings → Devices & Services → Add Integration → "Allen & Heath
-iDR"**, then enter:
+Go to **Settings → Devices & Services → Add Integration → "Allen & Heath iDR"**.
+Home Assistant takes a few seconds to look for iDRs on its own network and
+lists what it finds, so usually you only have to click **Submit**. You can
+always type an address yourself:
 
 - **Host** — the iDR's IP address or hostname.
 - **Port** — 23, unless you've changed it on the unit.
@@ -81,30 +78,32 @@ iDR"**, then enter:
   ASCII only (letters, digits, common symbols): that's all the iDR's Telnet
   protocol can carry.
 
-### Automatic discovery
+### Finding an iDR
 
-Home Assistant recognises an iDR by its MAC address, which always starts with
-`00:04:C4` (you'll find it on the unit under menu *8.4*). It notices the iDR
-when at least one of these is true:
+An iDR is recognised by its MAC address, which starts with `00:04:C4` (you'll
+find it on the unit under menu *8.4*). There are two ways:
 
-- the iDR asks the router for an address: DHCP is on (menu *5.1*) and the unit
-  is switched on while Home Assistant is running, on the same subnet;
-- your router or DNS server has a name for the iDR's address, on the same
-  subnet (checked every hour);
-- a router integration in Home Assistant lists the iDR as a connected device.
-
-An iDR with a fixed IP address and none of the above stays invisible; just add
-it by hand.
+- **When you add the integration**, Home Assistant searches its own network.
+  This finds every iDR on the same subnet that is switched on, also one with a
+  fixed IP address.
+- **Automatically**: the iDR appears under **Settings → Devices & Services →
+  Discovered**. Home Assistant only notices it when at least one of these is
+  true:
+  - the iDR asks the router for an address: DHCP is on (menu *5.1*) and the
+    unit is switched on while Home Assistant is running, on the same subnet;
+  - your router or DNS server has a name for the iDR's address, on the same
+    subnet (checked every hour);
+  - a router integration in Home Assistant lists the iDR as a connected device.
 
 Other Allen & Heath products can have a MAC address in the same range. So
-before offering anything, the integration briefly connects to the discovered
-device on port 23 to check that it really is an iDR-4 or iDR-8. It tries up to
-four times in a little over half a minute, as the iDR may still be starting up.
-Anything else is left alone.
+before anything is offered, the integration briefly connects to the device on
+port 23 to check that it really is an iDR-4 or iDR-8. For an automatic
+discovery it tries up to four times in a little over half a minute, as the iDR
+may still be starting up. Anything else is left alone.
 
-An iDR you've already added isn't offered again. Instead, when your router
-gives it another IP address, the integration follows by itself. If you entered
-a host name, that is kept.
+An iDR you've already added isn't offered again. Instead, when Home Assistant
+notices that it has another IP address, the integration follows by itself. If
+you entered a host name, that is kept.
 
 ### Options
 
@@ -163,7 +162,7 @@ The iDR's Telnet protocol can't report the MAC address, so the integration
 looks it up in the network table (ARP cache) of the machine Home Assistant runs
 on, right after connecting. That only works when both are in the same subnet:
 with the iDR in another VLAN, behind a router, no MAC address is shown.
-Controlling the iDR works the same, but automatic discovery is limited then.
+Controlling the iDR works the same, but it can't be found by searching then.
 
 When you lower the channel counts or switch crosspoints/groups off in the
 options, the entities that are no longer needed are removed automatically.
@@ -256,6 +255,8 @@ What the integration does to protect itself and the device:
 
 - It opens **no ports** of its own (no webhooks, no listeners): it only makes
   one outgoing TCP connection to the iDR on port 23, and keeps it open.
+  Only while you're adding an iDR does it look around on your own network, see
+  [Local only](#local-only).
 - Nothing you type ends up as raw text in a device command. Commands are
   built from fixed words and numbers only; the password is limited to
   printable ASCII so it can never smuggle in a line break and a second
@@ -291,14 +292,19 @@ service. Two automated checks back the **Local only** badge:
 - `scripts/check_local_only.py` (the badge's own workflow) reads the manifest
   and the code: local IoT class, no cloud or webhook, no extra Python
   packages, no listeners, no HTTP client at all, connections only from
-  `client.py`, and no hard-coded internet addresses.
+  `client.py` and `search.py`, and no hard-coded internet addresses.
 - The tests run the integration against a fake iDR, record every connection
   it opens during the config flow, setup, polling and commands, and check that
-  all of them go to the host and port you entered, or to the discovered
-  Allen & Heath device being checked.
+  all of them go to the host and port you entered, to the discovered Allen &
+  Heath device being checked or, while searching, to Home Assistant's own
+  private network.
 
-Discovery itself is done by Home Assistant's own DHCP integration on your local
-network; this integration doesn't scan anything and listens on no ports.
+**The search** runs only when you open **Add integration**. Each address in
+Home Assistant's own private IPv4 network (at most 512) gets one connection
+attempt on port 9, which nothing uses, and no data is sent. That's enough for
+the system to learn the MAC addresses, and only Allen & Heath devices are then
+contacted. Automatic discovery is done by Home Assistant's own DHCP
+integration; it scans nothing for this integration.
 
 The **IoT class** badge shows what the manifest declares: `local_polling`. The
 iDR doesn't announce changes by itself, so Home Assistant asks for them over

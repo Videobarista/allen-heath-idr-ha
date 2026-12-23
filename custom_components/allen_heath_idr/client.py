@@ -13,6 +13,7 @@ from enum import StrEnum
 import ipaddress
 import logging
 import math
+import re
 from typing import Final, NamedTuple
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ _LINE_END: Final = "\r"
 _TERMINATOR: Final = b"\x00"
 _PASSWORD_PROMPT: Final = "password:"  # noqa: S105 - the prompt text, not a credential
 _BYE_COMMAND: Final = "Bye"
+
+#: A real iDR answers GetUnitName with "Unit Name : Foyer"; the protocol manual only
+#: promises the name itself.
+_UNIT_NAME_LABEL: Final = re.compile(r"^\s*unit name\s*:\s*", re.IGNORECASE)
 
 #: Model name used until the iDR's own prompt has told us which one it is.
 GENERIC_MODEL: Final = "iDR"
@@ -160,6 +165,11 @@ def is_valid_password(password: str) -> bool:
     can't be encoded on this protocol at all.
     """
     return all(0x20 <= ord(char) < 0x7F for char in password)
+
+
+def strip_unit_name_label(text: str) -> str:
+    """Remove the "Unit Name :" that the iDR puts in front of its name."""
+    return _UNIT_NAME_LABEL.sub("", text)
 
 
 def _as_ip_address(host: str) -> str | None:
@@ -457,7 +467,8 @@ class IdrClient:
 
     async def async_get_unit_name(self) -> str:
         """Return the configured unit name, cleaned up for display."""
-        return sanitize_text(await self.async_command("GetUnitName"), MAX_UNIT_NAME_LENGTH)
+        reply = await self.async_command("GetUnitName")
+        return sanitize_text(strip_unit_name_label(reply), MAX_UNIT_NAME_LENGTH)
 
     async def async_get_identity(self) -> IdrIdentity:
         """Return the model and unit name in a single round trip."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -25,3 +26,16 @@ def auto_socket_enabled(socket_enabled: None) -> Generator[None]:
     localhost by the harness.
     """
     yield
+
+
+@pytest.fixture(autouse=True)
+def found_devices() -> Generator[AsyncMock]:
+    """Don't search the network of the computer that runs the tests.
+
+    Returns the mock, so a test can set what the search finds.
+    """
+    with patch(
+        "custom_components.allen_heath_idr.config_flow.async_find_allen_heath_devices",
+        AsyncMock(return_value={}),
+    ) as mock:
+        yield mock

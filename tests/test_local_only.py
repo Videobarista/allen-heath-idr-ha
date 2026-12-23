@@ -3,7 +3,8 @@
 The runtime half of the "Local only" badge: the integration runs against a fake
 iDR while every TCP connection it opens during the config flow, setup, polling
 and commands is recorded. All of them must go to the host and port entered in
-the config flow, or to the discovered device being checked. The static half is
+the config flow, to the discovered device being checked or, while searching for
+an iDR to add, to Home Assistant's own network. The static half is
 scripts/check_local_only.py, which is tested here as well.
 """
 
@@ -15,9 +16,10 @@ import json
 from pathlib import Path
 import shutil
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from custom_components.allen_heath_idr.const import DOMAIN
+from custom_components.allen_heath_idr.search import async_find_allen_heath_devices
 from homeassistant.config_entries import SOURCE_DHCP, SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT
 from homeassistant.core import HomeAssistant
@@ -119,6 +121,34 @@ async def test_discovery_only_contacts_the_discovered_device(hass: HomeAssistant
         )
     assert result["type"] is FlowResultType.ABORT
     assert opened == [("192.0.2.10", 23)] * 2
+
+
+async def test_search_stays_in_the_own_network(hass: HomeAssistant) -> None:
+    """Opening "Add integration" only reaches out to Home Assistant's own network."""
+    opened: list[tuple[str, int]] = []
+
+    async def _refused(host: str, port: int, **kwargs: Any) -> Any:
+        opened.append((host, port))
+        raise ConnectionRefusedError
+
+    adapters = [
+        {"enabled": True, "ipv4": [{"address": "192.168.7.1", "network_prefix": 29}]},
+        {"enabled": True, "ipv4": [{"address": "8.8.8.8", "network_prefix": 24}]},
+    ]
+    with (
+        patch.object(asyncio, "open_connection", _refused),
+        patch(
+            "custom_components.allen_heath_idr.config_flow.async_find_allen_heath_devices",
+            async_find_allen_heath_devices,
+        ),
+        patch(
+            "homeassistant.components.network.async_get_adapters",
+            AsyncMock(return_value=adapters),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert sorted(opened) == [(f"192.168.7.{i}", 9) for i in range(2, 7)]
 
 
 def test_static_check_passes() -> None:

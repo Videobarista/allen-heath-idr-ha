@@ -3,6 +3,8 @@
     "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "Add an iDR",
+        "description": "iDRs found on your network: {found}. Pick one from the list, or enter an address yourself.",
         "data": {
           "host": "Host",
           "port": "Port",
